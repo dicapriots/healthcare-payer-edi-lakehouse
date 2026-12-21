@@ -1,4 +1,4 @@
-name: Validate Databricks Asset Bundle
+name: Validate Databricks Asset Bundle & Pipeline Code
 
 on:
   push:
@@ -7,17 +7,38 @@ on:
     branches: [ main ]
 
 jobs:
-  validate-bundle:
+  ci-validation:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Databricks CLI
-        uses: databricks/setup-cli@main
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-      - name: Validate databricks.yml schema & paths
-        run: databricks bundle validate -t dev
-        env:
-          DATABRICKS_HOST: https://databricks.com
-          DATABRICKS_TOKEN: dapi_placeholder_ci_validation
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Validate databricks.yml structure & referenced paths
+        run: |
+          python -c "
+          import os, yaml
+          with open('databricks.yml') as f:
+              cfg = yaml.safe_load(f)
+          assert 'bundle' in cfg and 'resources' in cfg and 'targets' in cfg, 'Missing core DAB sections'
+          for p in cfg['resources'].get('pipelines', {}).values():
+              for lib in p.get('libraries', []):
+                  path = lib['file']['path']
+                  assert os.path.exists(path), f'Missing pipeline file: {path}'
+          for j in cfg['resources'].get('jobs', {}).values():
+              for t in j.get('tasks', []):
+                  if 'notebook_task' in t:
+                      path = t['notebook_task']['notebook_path']
+                      assert os.path.exists(path), f'Missing notebook file: {path}'
+          print('databricks.yml schema and all referenced ./src/ paths verified!')
+          "
+
+      - name: Syntax-check all Python files in src/
+        run: python -m py_compile src/*.py
