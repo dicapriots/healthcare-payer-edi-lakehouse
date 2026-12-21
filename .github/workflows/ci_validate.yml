@@ -1,0 +1,23 @@
+name: Validate Databricks Asset Bundle
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Validate databricks.yml schema & paths
+        run: databricks bundle validate -t dev
+        env:
+          DATABRICKS_HOST: https://databricks.com
+          DATABRICKS_TOKEN: dapi_placeholder_ci_validation
