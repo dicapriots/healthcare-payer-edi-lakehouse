@@ -1,0 +1,55 @@
+bundle:
+  name: healthcare-payer-edi-lakehouse
+
+variables:
+  catalog_name:
+    description: Target Unity Catalog name
+    default: workspace
+  schema_name:
+    description: Target schema for Medallion tables
+    default: healthcare_payer
+
+resources:
+  pipelines:
+    claims_edi_837_sdp:
+      name: healthcare-payer-claims-sdp
+      catalog: ${var.catalog_name}
+      target: ${var.schema_name}
+      serverless: true
+      libraries:
+        - file:
+            path: ./src/03_claims_sdp_pipeline.py
+
+  jobs:
+    member_eligibility_834_sync:
+      name: "[Healthcare Payer] 01 - Member 834 SCD2 Eligibility Sync"
+      tasks:
+        - task_key: ingest_oltp_834_bronze
+          notebook_task:
+            notebook_path: ./src/01_ingest_oltp_834_bronze.py
+        - task_key: build_silver_member_scd2
+          depends_on:
+            - task_key: ingest_oltp_834_bronze
+          notebook_task:
+            notebook_path: ./src/02_silver_member_scd2.py
+
+    claims_adjudication_835_pipeline:
+      name: "[Healthcare Payer] 02 - EDI 837 Claims Adjudication & Outbound 835"
+      tasks:
+        - task_key: run_claims_837_sdp
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.claims_edi_837_sdp.id}
+        - task_key: gold_adjudicate_and_export_835
+          depends_on:
+            - task_key: run_claims_837_sdp
+          notebook_task:
+            notebook_path: ./src/04_gold_adjudicate_835.py
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+    variables:
+      catalog_name: healthcare_prod
