@@ -55,14 +55,19 @@ print(f"Found {new_event_count} new Bronze 834 events to process.")
 
 # COMMAND ----------
 
+if new_event_count == 0:
+    dbutils.notebook.exit("No new 834 events; Silver is already up to date.")
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC Join 834 events with master member demographics (Broadcast small 1,000-row master table)
 
 # COMMAND ----------
 
-if new_event_count > 0:
+
  # Join 834 events with master member demographics (Broadcast small 1,000-row master table)
-    joined_df = (
+joined_df = (
         bronze_834.alias("e")
         .join(F.broadcast(bronze_members).alias("m"), on="member_id", how="inner")
         .select(
@@ -81,7 +86,7 @@ if new_event_count > 0:
             "e.effective_date",
             "e.updated_at"
         )
-    )
+)
 
 
 # COMMAND ----------
