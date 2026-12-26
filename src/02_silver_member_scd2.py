@@ -11,7 +11,8 @@ source_schema = f"oltp_source{suffix}"
 # COMMAND ----------
 
 from pyspark.sql import functions as F
-from pyspark.sql.window import Window
+from scd2_logic import build_timeline
+
 
 # COMMAND ----------
 
@@ -99,45 +100,24 @@ joined_df = (
 
 # COMMAND ----------
 
-
-w_dedup = Window.partitionBy("member_id", "effective_date").orderBy(F.col("updated_at").desc(), F.col("enrollment_event_id").desc())
-clean_events_df = (
-    joined_df
-    .withColumn("rn", F.row_number().over(w_dedup))
-    .filter(F.col("rn") == 1)
-    .drop("rn")
-)
-
-# COMMAND ----------
-
 # MAGIC %md
 # MAGIC Compute Chronological SCD Type 2 Slices & Merge Into `silver_dim_members`
 
 # COMMAND ----------
 
-w_scd = Window.partitionBy("member_id").orderBy(F.col("effective_date").asc(), F.col("updated_at").asc())
-scd2_staged_df = (
-    clean_events_df
-        .withColumn("next_effective_date", F.lead("effective_date").over(w_scd))
-        .select(
-            "member_id",
-            "subscriber_id",
-            "full_name",
-            "gender",
-            "payer_region",
-            "state_code",
-            "relationship_code",
-            "plan_tier",
-            F.col("annual_deductible").cast("decimal(10,2)").alias("annual_deductible"),
-            F.col("copay_amount").cast("decimal(8,2)").alias("copay_amount"),
-            "coverage_status",
-            F.col("effective_date").cast("date").alias("effective_start"),
-            F.col("next_effective_date").cast("date").alias("effective_end"),
-            F.when(F.col("next_effective_date").isNull(), F.lit(True)).otherwise(F.lit(False)).alias("is_current"),
-            F.col("updated_at").cast("timestamp").alias("updated_at")
-    )
+scd2_staged_df = build_timeline(joined_df).select(
+    "member_id", "subscriber_id", "full_name", "gender", "payer_region", "state_code",
+    "relationship_code", "plan_tier",
+    F.col("annual_deductible").cast("decimal(10,2)").alias("annual_deductible"),
+    F.col("copay_amount").cast("decimal(8,2)").alias("copay_amount"),
+    "coverage_status",
+    F.col("effective_start").cast("date").alias("effective_start"),
+    F.col("effective_end").cast("date").alias("effective_end"),
+    "is_current",
+    F.col("updated_at").cast("timestamp").alias("updated_at"),
 )
 scd2_staged_df.createOrReplaceTempView("staged_scd2_members")
+
 
 # COMMAND ----------
 
@@ -153,12 +133,3 @@ ON t.member_id = s.member_id AND t.effective_start = s.effective_start
 WHEN MATCHED THEN UPDATE SET *
 WHEN NOT MATCHED THEN INSERT *
 """)
-
-# COMMAND ----------
-
-# MAGIC %sql
-# MAGIC SELECT plan_tier, effective_start, effective_end, is_current
-# MAGIC FROM workspace.healthcare_payer_dev.silver_dim_members
-# MAGIC WHERE member_id = 'MBR00001'
-# MAGIC   AND effective_start BETWEEN '2025-02-26' AND '2025-03-12'
-# MAGIC ORDER BY effective_start;
