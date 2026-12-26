@@ -8,7 +8,8 @@ from pyspark.sql import functions as F
 
 # COMMAND ----------
 
-INBOUND_VOL = "/Volumes/workspace/healthcare_payer/inbound_837"
+schema = f"healthcare_payer{spark.conf.get('env_suffix', '_dev')}"
+INBOUND_VOL = f"/Volumes/workspace/{schema}/inbound_837"
 
 # COMMAND ----------
 
@@ -114,8 +115,8 @@ def quarantine_claims_837():
 })
 def silver_enriched_claims():
     claims_stream = spark.readStream.table("parsed_claims_837_vw")
-    members_scd2 = spark.table("workspace.healthcare_payer.silver_dim_members")
-    icd10_ref = spark.table("workspace.healthcare_payer.dim_icd10_chapters")
+    members_scd2 = spark.table(f"workspace.{schema}.silver_dim_members")
+    icd10_ref = spark.table(f"workspace.{schema}.dim_icd10_chapters")
 
     return (
         claims_stream.alias("c")
