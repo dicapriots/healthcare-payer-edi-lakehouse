@@ -5,16 +5,18 @@ variables:
   catalog_name:
     description: Target Unity Catalog name
     default: workspace
-  schema_name:
-    description: Target schema for Medallion tables
-    default: healthcare_payer
+  env_suffix:
+    description: Added to schema names ("_dev" for dev, empty for prod)
+    default: "_dev"
 
 resources:
   pipelines:
     claims_edi_837_sdp:
       name: healthcare-payer-claims-sdp
       catalog: ${var.catalog_name}
-      target: ${var.schema_name}
+      target: healthcare_payer${var.env_suffix}
+      configuration:
+        env_suffix: ${var.env_suffix}
       serverless: true
       libraries:
         - file:
@@ -27,11 +29,15 @@ resources:
         - task_key: ingest_oltp_834_bronze
           notebook_task:
             notebook_path: ./src/01_ingest_oltp_834_bronze.py
+            base_parameters:
+              env_suffix: ${var.env_suffix}
         - task_key: build_silver_member_scd2
           depends_on:
             - task_key: ingest_oltp_834_bronze
           notebook_task:
             notebook_path: ./src/02_silver_member_scd2.py
+            base_parameters:
+              env_suffix: ${var.env_suffix}
 
     claims_adjudication_835_pipeline:
       name: "[Healthcare Payer] 02 - EDI 837 Claims Adjudication & Outbound 835"
@@ -44,6 +50,8 @@ resources:
             - task_key: run_claims_837_sdp
           notebook_task:
             notebook_path: ./src/04_gold_adjudicate_835.py
+            base_parameters:
+              env_suffix: ${var.env_suffix}
 
 targets:
   dev:
@@ -52,4 +60,4 @@ targets:
   prod:
     mode: production
     variables:
-      catalog_name: healthcare_prod
+      env_suffix: ""
