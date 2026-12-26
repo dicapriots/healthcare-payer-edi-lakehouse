@@ -51,7 +51,7 @@ End-to-end streaming DAG ingesting clearinghouse `.edi` files via Auto Loader, r
 
 ### 2. Unity Catalog Column Masking & Row-Level Security (RLS)
 
-Querying `workspace.healthcare_payer.gold_adjudicated_claims` as a standard analyst masks PHI columns through the schema-level ABAC policy and shows only the zones that user is allowed to see. (Screenshot from the first version, before `disease_category` was masked.)
+Querying `workspace.healthcare_payer.gold_adjudicated_claims` as a standard analyst masks PHI columns through the schema-level ABAC policy and shows only the zones that user is allowed to see.
 
 ![ABAC Column Masking and RLS](docs/images/ABAC_policy.PNG)
 
