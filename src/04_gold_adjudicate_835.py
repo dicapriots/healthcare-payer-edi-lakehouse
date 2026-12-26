@@ -109,6 +109,8 @@ adjudicated_df.write.mode("overwrite").saveAsTable("gold_adjudicated_claims")
 
 # COMMAND ----------
 
+adjudicated_df.createOrReplaceTempView("adjudicated_claims_all")
+
 spark.sql("""
 CREATE OR REPLACE TABLE gold_clearinghouse_kpi_summary
 CLUSTER BY (source_vendor, claim_status)
@@ -153,7 +155,8 @@ CREATE TABLE IF NOT EXISTS gold_remittance_ledger (
 
 # COMMAND ----------
 
-(spark.table("gold_adjudicated_claims")
+# Build from adjudicated_df, not the Gold table: Gold is masked and row-filtered for readers
+(adjudicated_df
     .join(spark.table("gold_remittance_ledger"), "claim_id", "left_anti")
     .write.mode("overwrite").saveAsTable("gold_remittance_pending"))
 
