@@ -3,6 +3,13 @@
 # [tool.databricks.environment]
 # environment_version = "6"
 # ///
+dbutils.widgets.text("env_suffix", "_dev")
+suffix = dbutils.widgets.get("env_suffix")
+schema = f"healthcare_payer{suffix}"
+source_schema = f"oltp_source{suffix}"
+
+# COMMAND ----------
+
 from pyspark.sql import functions as F
 
 # COMMAND ----------
@@ -12,10 +19,10 @@ from pyspark.sql import functions as F
 
 # COMMAND ----------
 
-spark.sql("CREATE SCHEMA IF NOT EXISTS workspace.oltp_source")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS workspace.{source_schema}")
 
-spark.sql("""
-CREATE OR REPLACE TABLE workspace.oltp_source.members_master AS
+spark.sql(f"""
+CREATE OR REPLACE TABLE workspace.{source_schema}.members_master AS
 SELECT
     CONCAT('MBR', LPAD(CAST(id AS STRING), 5, '0')) AS member_id,
     element_at(array('Arun','Priya','Karthik','Meena','Vikram','Divya','Sanjay','Anitha','Rajesh','Kavitha'), CAST(1 + (id % 10) AS INT)) AS first_name,
@@ -28,12 +35,10 @@ SELECT
 FROM range(1, 1001)
 """)
 
-
-
 # COMMAND ----------
 
-spark.sql("""
-CREATE OR REPLACE TABLE workspace.oltp_source.edi_834_enrollments AS
+spark.sql(f"""
+CREATE OR REPLACE TABLE workspace.{source_schema}.edi_834_enrollments AS
 SELECT
     CAST(id AS INT) AS enrollment_event_id,
     CONCAT('MBR', LPAD(CAST(1 + ((id - 1) % 1000) AS STRING), 5, '0')) AS member_id,
@@ -57,12 +62,13 @@ FROM range(1, 100001)
 # COMMAND ----------
 
 bronze_members_df = (
-    spark.table("workspace.oltp_source.members_master")
+    spark.table(f"workspace.{source_schema}.members_master")
     .withColumn("ingested_at", F.current_timestamp())
 )
 
-bronze_members_df.write.mode("overwrite").saveAsTable("workspace.healthcare_payer.bronze_members_master")
-print(f"Loaded {bronze_members_df.count()} rows into workspace.healthcare_payer.bronze_members_master")
+bronze_members_df.write.mode("overwrite").saveAsTable(f"workspace.{schema}.bronze_members_master")
+print(f"Loaded {bronze_members_df.count()} rows into workspace.{schema}.bronze_members_master")
+
 
 # COMMAND ----------
 
@@ -71,8 +77,8 @@ print(f"Loaded {bronze_members_df.count()} rows into workspace.healthcare_payer.
 
 # COMMAND ----------
 
-spark.sql("""
-CREATE TABLE IF NOT EXISTS workspace.healthcare_payer.bronze_edi_834_enrollments (
+spark.sql(f"""
+CREATE TABLE IF NOT EXISTS workspace.{schema}.bronze_edi_834_enrollments (
     enrollment_event_id INT,
     member_id STRING,
     subscriber_id STRING,
@@ -87,18 +93,18 @@ CREATE TABLE IF NOT EXISTS workspace.healthcare_payer.bronze_edi_834_enrollments
 ) USING DELTA
 """)
 
-last_watermark = spark.sql("""
+last_watermark = spark.sql(f"""
     SELECT COALESCE(MAX(updated_at), TIMESTAMP('1900-01-01 00:00:00')) AS max_ts
-    FROM workspace.healthcare_payer.bronze_edi_834_enrollments
+    FROM workspace.{schema}.bronze_edi_834_enrollments
 """).collect()[0]["max_ts"]
 
 bronze_834_df = (
-    spark.table("workspace.oltp_source.edi_834_enrollments")
+    spark.table(f"workspace.{source_schema}.edi_834_enrollments")
     .filter(F.col("updated_at") > F.lit(last_watermark))
     .withColumn("ingested_at", F.current_timestamp())
 )
 
-bronze_834_df.write.mode("append").saveAsTable("workspace.healthcare_payer.bronze_edi_834_enrollments")
-print(f"Loaded {bronze_834_df.count()} incremental rows into workspace.healthcare_payer.bronze_edi_834_enrollments")
+bronze_834_df.write.mode("append").saveAsTable(f"workspace.{schema}.bronze_edi_834_enrollments")
+print(f"Loaded {bronze_834_df.count()} incremental rows into workspace.{schema}.bronze_edi_834_enrollments")
 
-display(spark.table("workspace.healthcare_payer.bronze_edi_834_enrollments").limit(10))
+display(spark.table(f"workspace.{schema}.bronze_edi_834_enrollments").limit(10))

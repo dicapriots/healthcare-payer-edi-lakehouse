@@ -1,4 +1,15 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
+dbutils.widgets.text("env_suffix", "_dev")
+suffix = dbutils.widgets.get("env_suffix")
+schema = f"healthcare_payer{suffix}"
+source_schema = f"oltp_source{suffix}"
+
+# COMMAND ----------
+
 import random
 from datetime import datetime,timedelta
 
@@ -9,14 +20,14 @@ from datetime import datetime,timedelta
 
 # COMMAND ----------
 
-spark.sql("CREATE SCHEMA IF NOT EXISTS workspace.healthcare_payer")
-spark.sql("CREATE VOLUME IF NOT EXISTS workspace.healthcare_payer.inbound_837")
-spark.sql("CREATE VOLUME IF NOT EXISTS workspace.healthcare_payer.outbound_835")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS workspace.{schema}")
+spark.sql(f"CREATE VOLUME IF NOT EXISTS workspace.{schema}.inbound_837")
+spark.sql(f"CREATE VOLUME IF NOT EXISTS workspace.{schema}.outbound_835")
 
 # COMMAND ----------
 
-inbound_vol = "/Volumes/workspace/healthcare_payer/inbound_837"
-outbound_vol = "/Volumes/workspace/healthcare_payer/outbound_835"
+inbound_vol = f"/Volumes/workspace/{schema}/inbound_837"
+outbound_vol = f"/Volumes/workspace/{schema}/outbound_835"
 
 clearinghouses = ["availity_837", "changehc_837", "waystar_837", "trizetto_837"]
 
@@ -30,6 +41,7 @@ dbutils.fs.mkdirs(outbound_vol)
 # MAGIC  Load Official 2027 ICD-10-CM Chapter Reference Table into Unity Catalog
 
 # COMMAND ----------
+
 
 icd10_chapters = [
     ("A00-B99", "A00", "B99", "Infectious and parasitic diseases"),
@@ -57,8 +69,7 @@ icd10_chapters = [
 ]
 
 df_icd = spark.createDataFrame(icd10_chapters, ["chapter_range", "start_prefix", "end_prefix", "disease_category"])
-df_icd.write.mode("overwrite").saveAsTable("workspace.healthcare_payer.dim_icd10_chapters")
-
+df_icd.write.mode("overwrite").saveAsTable(f"workspace.{schema}.dim_icd10_chapters")
 
 # COMMAND ----------
 

@@ -19,9 +19,16 @@ from pyspark.sql.window import Window
 
 # COMMAND ----------
 
+dbutils.widgets.text("env_suffix", "_dev")
+schema = f"healthcare_payer{dbutils.widgets.get('env_suffix')}"
+spark.sql(f"USE workspace.{schema}")
+
+
+# COMMAND ----------
+
 w_dedup = Window.partitionBy("claim_id").orderBy(F.col("ingested_at").desc())
 silver_unique_df = (
-    spark.table("workspace.healthcare_payer.silver_enriched_claims")
+    spark.table("silver_enriched_claims")
     .withColumn("rn", F.row_number().over(w_dedup))
     .filter(F.col("rn") == 1)
     .drop("rn")
@@ -35,6 +42,7 @@ silver_unique_df = (
 # MAGIC Active member -> PAID at 80% contracted allowed rate (20% contractual write-off under CARC 45)
 
 # COMMAND ----------
+
 
 adjudicated_df = (
     silver_unique_df
@@ -67,7 +75,7 @@ adjudicated_df = (
 # COMMAND ----------
 
 spark.sql("""
-CREATE TABLE IF NOT EXISTS workspace.healthcare_payer.gold_adjudicated_claims (
+CREATE TABLE IF NOT EXISTS gold_adjudicated_claims (
     claim_id STRING,
     source_vendor STRING,
     source_file STRING,
@@ -92,7 +100,7 @@ CREATE TABLE IF NOT EXISTS workspace.healthcare_payer.gold_adjudicated_claims (
 CLUSTER BY (payer_region, source_vendor, service_date)
 """)
 
-adjudicated_df.write.mode("overwrite").saveAsTable("workspace.healthcare_payer.gold_adjudicated_claims")
+adjudicated_df.write.mode("overwrite").saveAsTable("gold_adjudicated_claims")
 
 # COMMAND ----------
 
@@ -102,7 +110,7 @@ adjudicated_df.write.mode("overwrite").saveAsTable("workspace.healthcare_payer.g
 # COMMAND ----------
 
 spark.sql("""
-CREATE OR REPLACE TABLE workspace.healthcare_payer.gold_clearinghouse_kpi_summary
+CREATE OR REPLACE TABLE gold_clearinghouse_kpi_summary
 CLUSTER BY (source_vendor, claim_status)
 AS
 SELECT
@@ -115,11 +123,11 @@ SELECT
     SUM(paid_amount) AS total_paid_amount,
     SUM(contractual_adjustment) AS total_contractual_savings,
     ROUND(AVG(paid_amount), 2) AS avg_paid_per_claim
-FROM workspace.healthcare_payer.gold_adjudicated_claims
+FROM gold_adjudicated_claims
 GROUP BY source_vendor, payer_region, disease_category, claim_status
 """)
 
-display(spark.table("workspace.healthcare_payer.gold_clearinghouse_kpi_summary").orderBy("source_vendor", "claim_status"))
+display(spark.table("gold_clearinghouse_kpi_summary").orderBy("source_vendor", "claim_status"))
 
 # COMMAND ----------
 
@@ -128,12 +136,33 @@ display(spark.table("workspace.healthcare_payer.gold_clearinghouse_kpi_summary")
 
 # COMMAND ----------
 
-outbound_vol = "/Volumes/workspace/healthcare_payer/outbound_835"
+outbound_vol = f"/Volumes/workspace/{schema}/outbound_835"
 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+
+# COMMAND ----------
+
+# Remittance ledger: one row per claim already sent in an 835
+spark.sql("""
+CREATE TABLE IF NOT EXISTS gold_remittance_ledger (
+    claim_id STRING, era_file STRING, paid_amount DECIMAL(12, 2), remitted_at TIMESTAMP
+) USING DELTA
+""")
+
+
+# COMMAND ----------
+
+(spark.table("gold_adjudicated_claims")
+    .join(spark.table("gold_remittance_ledger"), "claim_id", "left_anti")
+    .write.mode("overwrite").saveAsTable("gold_remittance_pending"))
+
+if spark.table("gold_remittance_pending").isEmpty():
+    dbutils.notebook.exit("No new claims to remit.")
 
 # 1. Format X12 835 segments in parallel across Spark executors
 edi_lines_df = (
-    spark.table("workspace.healthcare_payer.gold_adjudicated_claims")
+    spark.table("gold_remittance_pending")
     .withColumn("era_folder", F.regexp_replace("source_vendor", "_837$", "_era_835"))
     .withColumn("clp_status", F.when(F.col("claim_status") == "PAID", F.lit("1")).otherwise(F.lit("4")))
     .withColumn("carc_num", F.when(F.col("claim_status") == "PAID", F.lit("45")).otherwise(F.lit("27")))
@@ -188,4 +217,10 @@ for row in vendor_edi_df.select("era_folder", "claim_count", "total_paid", "full
     dbutils.fs.mkdirs(folder_path)
     out_file = f"{folder_path}/{row['era_folder']}_{ts}.edi"
     dbutils.fs.put(out_file, row["full_edi_payload"], overwrite=True)
+    # Record these claims only after the file is written
+    (spark.table("gold_remittance_pending")
+        .filter(F.regexp_replace("source_vendor", "_837$", "_era_835") == row["era_folder"])
+        .select("claim_id", F.lit(out_file).alias("era_file"), "paid_amount",
+                F.current_timestamp().alias("remitted_at"))
+        .write.mode("append").saveAsTable("gold_remittance_ledger"))
     print(f"Exported {row['claim_count']} claims (${row['total_paid']:,.2f} paid) -> {out_file}")
