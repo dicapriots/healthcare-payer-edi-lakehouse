@@ -44,6 +44,12 @@ jobs:
       - name: Syntax-check all Python files in src/
         run: python -m py_compile src/*.py
 
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          
       - name: Install test tools
         run: pip install pyspark==3.5.3 pytest
 
