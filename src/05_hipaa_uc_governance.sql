@@ -1,6 +1,6 @@
- USE CATALOG workspace;
+USE CATALOG workspace;
 -- To run for another environment, change the schema here and in the ON SCHEMA line below
-USE SCHEMA healthcare_payer_dev;
+USE SCHEMA healthcare_payer;
 
 -- 1. Tag PHI Columns using the Governed Tag Key ('pii_phi' = 'true')
 ALTER TABLE gold_adjudicated_claims
@@ -44,7 +44,7 @@ RETURN
 
 -- 4. Unity Catalog ABAC Schema-Level Policy (Automatically masks ANY column tagged pii_phi='true')
 CREATE OR REPLACE POLICY hide_tagged_phi_policy
-ON SCHEMA workspace.healthcare_payer_dev
+ON SCHEMA workspace.healthcare_payer
 COMMENT 'HIPAA ABAC Policy: Automatically masks any column tagged with pii_phi = true'
 COLUMN MASK mask_hipaa_phi
 TO `account users`
