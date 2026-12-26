@@ -4,7 +4,7 @@ End-to-end Healthcare Payer Lakehouse on Databricks ingesting multi-vendor EDI X
 
 # Healthcare Payer EDI X12 Medallion Lakehouse (837 / 834 / 835)
 
-An end-to-end, HIPAA-governed Databricks Medallion Lakehouse engineered for US healthcare payer operations. It ingests multi-clearinghouse EDI X12 837 healthcare claims and incremental EDI 834 member enrollment feeds, maintains point-in-time SCD Type 2 member coverage history, enforces Lakeflow Spark Declarative Pipeline (SDP) data quality expectations, adjudicates claims on Liquid-Clustered Gold tables, and generates vendor-routed outbound EDI X12 835 remittance files.
+A Databricks Medallion Lakehouse portfolio project modelled on US healthcare payer operations, using **synthetic data only**. It ingests multi-clearinghouse EDI X12 837 claim files and simulated 834 enrollment events (generated as tables, not parsed from X12), maintains point-in-time SCD Type 2 member coverage history, enforces Lakeflow Spark Declarative Pipeline (SDP) data quality expectations, adjudicates claims on Liquid-Clustered Gold tables, and generates vendor-routed outbound EDI X12 835 remittance files.
 
 ## Architecture Overview
 
@@ -17,7 +17,8 @@ An end-to-end, HIPAA-governed Databricks Medallion Lakehouse engineered for US h
 
 ### Point-in-Time SCD Type 2 Member Dimension (`src/02_silver_member_scd2.py`)
 - Deduplicates enrollment events per `(member_id, effective_date)`.
-- Computes non-overlapping `[effective_start, effective_end)` coverage intervals via PySpark `LEAD()` window functions and Delta `MERGE INTO`.
+- Computes non-overlapping `[effective_start, effective_end)` coverage intervals via PySpark `LEAD()` window functions.
+- **Handles backdated events:** rebuilds the full timeline for members with new events, then upserts it with Delta `MERGE INTO`.
 
 ### Lakeflow Spark Declarative Pipeline (`src/03_claims_sdp_pipeline.py`)
 - **Auto Loader (`cloudFiles`):** Incrementally ingests raw `.edi` claim payloads across 4 clearinghouse directories (`availity_837`, `changehc_837`, `waystar_837`, `trizetto_837`).
@@ -26,15 +27,16 @@ An end-to-end, HIPAA-governed Databricks Medallion Lakehouse engineered for US h
 - **Clinical & Point-in-Time Enrichment:** Joins claims against `silver_dim_members` (`service_date` within `[effective_start, effective_end)`) and broadcasts 2027 ICD-10-CM clinical chapters (`dim_icd10_chapters`).
 
 ### Gold Adjudication & Distributed Outbound EDI 835 (`src/04_gold_adjudicate_835.py`)
+- - Keeps a **remittance ledger** so a claim already sent is not exported again.
 - Deduplicates resubmitted claims and applies deterministic adjudication rules (**CARC-27** coverage denials vs. **CARC-45** contractual adjustments) onto Liquid-Clustered (`CLUSTER BY`) Gold Delta tables: `gold_adjudicated_claims` and `gold_clearinghouse_kpi_summary`.
-- Formats outbound X12 835 remittance segments (`ISA` / `GS` / `ST*835` / `BPR` / `CLP` / `CAS`) on Spark executors per clearinghouse and exports `.edi` files to Unity Catalog Volumes without driver `.collect()` bottlenecks.
+- Formats outbound X12 835 remittance segments (`ISA` / `GS` / `ST*835` / `BPR` / `CLP` / `CAS`) on Spark executors; the driver then writes one file per clearinghouse to Unity Catalog Volumes.
 
-### HIPAA Data Governance & Security (`src/05_hipaa_uc_governance.sql`)
-- Classifies PHI columns (`member_id`, `icd10_code`) using Unity Catalog Governed Tags (`pii_phi = 'true'`).
-- Enforces schema-level Attribute-Based Access Control (ABAC) Column Masks (`MBR-****-143`, `M54.***`) and Zone-Based Row-Level Security (`payer_region`) dynamically via SQL UDFs.
+### Data Governance & Security (`src/05_hipaa_uc_governance.sql`)
+- Classifies PHI columns (`member_id`, `icd10_code`, `disease_category`) on the Gold claims table using Unity Catalog Governed Tags (`pii_phi = 'true'`).
+- Enforces schema-level Attribute-Based Access Control (ABAC) Column Masks (`MBR-****-143`, `M54.***`) and zone-based Row-Level Security (`payer_region`) via SQL UDFs, with individual access held in `security_zone_access`.
 
 ### CI/CD & Orchestration (`databricks.yml` & `.github/workflows/ci_validate.yml`)
-- Packages pipelines and multi-task workflows as Databricks Asset Bundles with automated GitHub Actions validation.
+- Packages pipelines and multi-task workflows as Databricks Asset Bundles. GitHub Actions checks Python syntax and YAML readability.
 
 ## Live Execution & Governance Proof
 
@@ -46,11 +48,23 @@ End-to-end streaming DAG ingesting clearinghouse `.edi` files via Auto Loader, r
 
 ![SDP Pipeline Tables and Expectations](docs/images/healthcare-payer-claims-sdp-2.PNG)
 
-### 2. HIPAA Unity Catalog Column Masking & Row-Level Security (RLS)
+### 2. Unity Catalog Column Masking & Row-Level Security (RLS)
 
-Querying `workspace.healthcare_payer.gold_adjudicated_claims` as a standard analyst automatically masks `member_id` and `icd10_code` via the schema-level ABAC policy, while restricting visibility to authorized regional zones (`NORTH_ZONE`):
+Querying `workspace.healthcare_payer.gold_adjudicated_claims` as a standard analyst masks PHI columns through the schema-level ABAC policy and shows only the zones that user is allowed to see. (Screenshot from the first version, before `disease_category` was masked.)
 
 ![ABAC Column Masking and RLS](docs/images/ABAC_policy.PNG)
+
+## Running It
+
+The code uses the `env_suffix` setting and defaults to `_dev`, so it writes to `healthcare_payer_dev`. Run `00` to `05` in order. For `03`, create a pipeline with default schema `healthcare_payer_dev` and configuration `env_suffix = _dev`. In `05`, the schema name is set in the SQL.
+
+## Known Limitations
+
+- Cancelled or moved enrollment periods are not handled, and past claims are not re-adjudicated.
+- Sent claims are not reversed or corrected. A failure between writing an 835 file and updating the ledger could resend claims.
+- The 835 output is simplified and not validated against the X12 implementation guide.
+- Masking and row filtering cover the Gold claims table only.
+- There are no automated logic tests yet, and `databricks.yml` does not yet set the environment.
 
 ## Repository Structure
 
@@ -59,7 +73,7 @@ Querying `workspace.healthcare_payer.gold_adjudicated_claims` as a standard anal
 ├── databricks.yml                         # Databricks Asset Bundle config
 ├── .github/
 │   └── workflows/
-│       └── ci_validate.yml                # GitHub Actions bundle validation
+│       └── ci_validate.yml                # GitHub Actions syntax checks
 ├── docs/
 │   └── images/                            # Architecture & proof screenshots
 └── src/
